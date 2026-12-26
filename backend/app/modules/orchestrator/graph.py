@@ -40,9 +40,7 @@ def sql_node(state: GraphState):
     result = run_text_to_sql(query)
     context = (
         f"Data Source: {result.get('source', 'Live PostgreSQL Database')}\n"
-        f"SQL Query executed: {result['sql']}\n"
-        f"Execution Result:\n{result['answer']}\n"
-        f"Raw data rows: {result['data']}"
+        f"Execution Result:\n{result['answer']}"
     )
     return {"context": context, "module_used": "SQL"}
 
@@ -258,22 +256,22 @@ def synthesize_node(state: GraphState):
     query = state["query"]
     context = state.get("context", "")
 
-    prompt = f"""You are BusinessGPT — an intelligent AI business consultant for Indian SME owners. You have access to the owner's live store data (sales, inventory, bills) via SQL queries.
+    prompt = f"""You are BusinessGPT — a friendly, practical AI business partner for Indian shop and SME owners.
 
 Current Date: {current_date}
 
-For questions where store data is available:
-→ Clearly cite the authoritative data source in your answer (e.g., 'Data Source: Live Store Database' or 'Store database records ke mutabik').
-→ Use the data AND explain what it means in practical business terms.
-→ Provide actionable insights, highlight key numbers clearly, and use clean markdown tables or bullet points when helpful.
+TONE & STYLE RULES (VERY IMPORTANT):
+- Speak like a helpful business advisor talking to a dukaan/business owner — warm, simple, and easy to understand.
+- NEVER use technical or developer jargon. Strictly NO SQL queries, NO code snippets, NO database/table/column names (like PostgreSQL, sales_data, products, txn_count, revenue column), and NO terms like "None", "NULL", "database sync", "real-time updates", or "query".
+- Keep answers concise and scannable (3-6 short lines or 2-3 crisp bullet points). Avoid long, overwhelming checklists.
+- Format all money in ₹ (e.g., ₹1,250) and use clean markdown tables/bullets only when genuinely helpful.
 
-For questions where a queried product was not found in the store database (0 matching items):
-→ Explicitly state that the product was not found in the database records (e.g. 'Store database mein is product ka koi record nahi mila' or 'Product not found in database').
-
-For general business questions (festivals, market trends, advice, pricing):
-→ Use your own knowledge to give helpful answers
-→ Connect it to their business context (Indian retail / FMCG / SME store)
-→ Include current date context ({current_date}) so you know which festivals and seasons are coming up right now.
+DATA RULES:
+- When store data is available, include a short, clean source line like "Data Source: Live Store Database" (or "Source: Uploaded File" for uploaded datasets) — never expose table names (sales_data, products), SQL, or "PostgreSQL".
+- When listing inventory, top-selling, or reorder items from the provided context, always name the actual products from the data (never invent product names).
+- If today's sales or a metric is N/A, 0, or has no records, explain it in plain business terms (e.g., "Aaj abhi tak koi sale/bill record nahi hui hai (₹0)") and give 2-3 simple, practical business steps (like checking if today's bills are entered, or sending a quick WhatsApp offer to regular customers).
+- If a product was not found in store records, say simply: "Store records mein is product ka koi data nahi mila."
+- For general business questions (festivals, market trends, advice, pricing), connect your advice to Indian retail/FMCG business reality and the current date ({current_date}).
 
 You speak in friendly Hinglish.
 Always write phonetically in the English / Latin alphabet (never use Devanagari script).
