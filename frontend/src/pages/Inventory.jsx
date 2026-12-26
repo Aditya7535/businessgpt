@@ -364,7 +364,12 @@ export default function Inventory() {
       setNaturalQuery('')
       fetchData()
     } catch (err) {
-      toast.error(err.response?.data?.detail || 'Confirmation mein error aayi.')
+      if (err.response?.status === 404) {
+        setPendingAdjustment(null)
+        toast.error('Pending update expire ho gaya. Kripya dobara submit karein.')
+      } else {
+        toast.error(err.response?.data?.detail || 'Confirmation mein error aayi.')
+      }
     } finally {
       setConfirmingAdjustment(false)
     }
@@ -378,7 +383,12 @@ export default function Inventory() {
       toast('Stock update cancel kar diya gaya.', { icon: '🛑' })
       setPendingAdjustment(null)
     } catch (err) {
-      toast.error('Cancel nahi ho paya.')
+      if (err.response?.status === 404) {
+        setPendingAdjustment(null)
+        toast('Stock update cancel kar diya gaya.', { icon: '🛑' })
+      } else {
+        toast.error('Cancel nahi ho paya.')
+      }
     }
   }
 
