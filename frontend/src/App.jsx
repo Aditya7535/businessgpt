@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import { Toaster } from 'react-hot-toast'
@@ -6,18 +6,27 @@ import { AuthProvider, useAuth } from './context/AuthContext'
 import Layout from './components/Layout/Layout'
 import CommandPalette from './components/CommandPalette'
 
-import StoryLanding from './pages/StoryLanding'
-import Login from './pages/Login'
-import Dashboard from './pages/Dashboard'
-import POS from './pages/POS'
-import Inventory from './pages/Inventory'
-import Chat from './pages/Chat'
-import Analytics from './pages/Analytics'
-import Reports from './pages/Reports'
-import Alerts from './pages/Alerts'
-import Settings from './pages/Settings'
-import Upload from './pages/Upload'
-import Market from './pages/Market'
+const StoryLanding = lazy(() => import('./pages/StoryLanding'))
+const Login = lazy(() => import('./pages/Login'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const POS = lazy(() => import('./pages/POS'))
+const Inventory = lazy(() => import('./pages/Inventory'))
+const Chat = lazy(() => import('./pages/Chat'))
+const Analytics = lazy(() => import('./pages/Analytics'))
+const Reports = lazy(() => import('./pages/Reports'))
+const Alerts = lazy(() => import('./pages/Alerts'))
+const Settings = lazy(() => import('./pages/Settings'))
+const Upload = lazy(() => import('./pages/Upload'))
+const Market = lazy(() => import('./pages/Market'))
+
+const PageLoader = () => (
+  <div className="h-screen w-full flex flex-col items-center justify-center bg-[var(--bg-main)] text-[var(--text-main)] font-sans gap-3 select-none">
+    <div className="w-8 h-8 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin" />
+    <div className="text-[11px] font-mono text-[var(--text-dim)] uppercase tracking-wider">
+      Loading...
+    </div>
+  </div>
+)
 
 // Route Guard Component
 const ProtectedRoute = ({ children, allowedRoles }) => {
@@ -58,8 +67,9 @@ function AppRoutes() {
   const location = useLocation()
 
   return (
-    <AnimatePresence mode="wait">
-      <Routes location={location} key={location.pathname}>
+    <Suspense fallback={<PageLoader />}>
+      <AnimatePresence mode="wait">
+        <Routes location={location} key={location.pathname}>
         {/* Cinematic Storytelling Start Screen (Public) */}
         <Route path="/" element={<StoryLanding />} />
         <Route path="/story" element={<StoryLanding />} />
@@ -159,7 +169,8 @@ function AppRoutes() {
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </AnimatePresence>
+      </AnimatePresence>
+    </Suspense>
   )
 }
 

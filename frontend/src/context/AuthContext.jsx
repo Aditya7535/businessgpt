@@ -9,7 +9,12 @@ export const AuthProvider = ({ children }) => {
     return saved ? JSON.parse(saved) : null
   })
   const [token, setToken] = useState(() => localStorage.getItem('businessgpt_token'))
-  const [loading, setLoading] = useState(true)
+  // Render immediately if we already have cached user + token; verify in background
+  const [loading, setLoading] = useState(() => {
+    const hasToken = !!localStorage.getItem('businessgpt_token')
+    const hasUser = !!localStorage.getItem('businessgpt_user')
+    return hasToken && !hasUser
+  })
   const [theme, setTheme] = useState(() => localStorage.getItem('businessgpt_theme') || 'dark')
 
   useEffect(() => {

@@ -17,6 +17,8 @@ def _create_resilient_engine():
         kwargs["connect_args"] = {"check_same_thread": False}
     else:
         kwargs["pool_recycle"] = 300
+        kwargs["pool_size"] = 10
+        kwargs["max_overflow"] = 20
         if "pg8000" in target_url:
             ssl_ctx = ssl.create_default_context()
             kwargs["connect_args"] = {"ssl_context": ssl_ctx}

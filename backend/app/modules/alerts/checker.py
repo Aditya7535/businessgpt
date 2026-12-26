@@ -115,64 +115,55 @@ def check_inventory_alerts(db: Session) -> List[Dict[str, Any]]:
 
 def reconcile_resolved_inventory_alerts(db: Session) -> int:
     """
-    Reconciles live PostgreSQL product stock with pending unread alerts:
+    Reconciles live PostgreSQL product stock with pending unread alerts in 2 queries
+    (eliminating N+1 roundtrips over remote databases):
     1. If product stock > reorder_point, marks any old unread low-stock alerts for that product as read.
     2. If product stock <= reorder_point, ensures an active alert exists.
     """
     products = db.query(Product).all()
+    unread_inv = (
+        db.query(Alert)
+        .filter(Alert.is_read == False, Alert.alert_type == "INVENTORY")
+        .all()
+    )
     resolved_count = 0
+    dirty = False
 
-    for p in products:
-        if p.current_stock > p.reorder_point:
-            stale_alerts = (
-                db.query(Alert)
-                .filter(
-                    Alert.is_read == False,
-                    Alert.alert_type == "INVENTORY",
-                    Alert.message.ilike(f"%{p.name}%")
-                )
-                .all()
-            )
-            for a in stale_alerts:
-                a.is_read = True
-                resolved_count += 1
-    # 2. Ensure every currently low product has an active alert
-    valid_low_names = [p.name for p in products if p.current_stock <= p.reorder_point]
-    for p in products:
-        if p.current_stock <= p.reorder_point:
-            existing = (
-                db.query(Alert)
-                .filter(
-                    Alert.is_read == False,
-                    Alert.alert_type == "INVENTORY",
-                    Alert.message.ilike(f"%{p.name}%")
-                )
-                .first()
-            )
-            if not existing:
-                msg = (
-                    f"Stock Alert: {p.name} has reached 0 {p.unit or 'pack'} (Reorder point: {p.reorder_point})."
-                    if p.current_stock <= 0
-                    else f"Stock Alert: {p.name} has reached {p.current_stock} {p.unit or 'pack'} (Reorder point: {p.reorder_point})."
-                )
-                new_a = Alert(
-                    alert_type="INVENTORY",
-                    severity="HIGH" if p.current_stock <= max(1, p.reorder_point // 3) else "MEDIUM",
-                    message=msg
-                )
-                db.add(new_a)
+    low_products = [p for p in products if p.current_stock <= p.reorder_point]
+    valid_low_names_lower = [p.name.lower() for p in low_products]
 
-    # 3. Mark read any unread INVENTORY alerts for products that are not currently low on stock
-    all_unread_inv = db.query(Alert).filter(Alert.is_read == False, Alert.alert_type == "INVENTORY").all()
-    for a in all_unread_inv:
-        if not any(low_name.lower() in a.message.lower() for low_name in valid_low_names):
+    # 1. Mark read any unread INVENTORY alerts for products that are no longer low on stock
+    for a in unread_inv:
+        msg_lower = (a.message or "").lower()
+        if not any(low_name in msg_lower for low_name in valid_low_names_lower):
             a.is_read = True
             resolved_count += 1
+            dirty = True
 
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
+    # 2. Ensure every currently low product has an active unread alert
+    still_unread_msgs = [(a.message or "").lower() for a in unread_inv if not a.is_read]
+    for p in low_products:
+        pname_lower = p.name.lower()
+        if not any(pname_lower in m for m in still_unread_msgs):
+            msg = (
+                f"Stock Alert: {p.name} has reached 0 {p.unit or 'pack'} (Reorder point: {p.reorder_point})."
+                if p.current_stock <= 0
+                else f"Stock Alert: {p.name} has reached {p.current_stock} {p.unit or 'pack'} (Reorder point: {p.reorder_point})."
+            )
+            new_a = Alert(
+                alert_type="INVENTORY",
+                severity="HIGH" if p.current_stock <= max(1, p.reorder_point // 3) else "MEDIUM",
+                message=msg
+            )
+            db.add(new_a)
+            still_unread_msgs.append(msg.lower())
+            dirty = True
+
+    if dirty:
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
 
     return resolved_count
 

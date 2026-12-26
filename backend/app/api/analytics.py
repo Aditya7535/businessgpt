@@ -1,8 +1,9 @@
+import time
 from datetime import date, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc
+from sqlalchemy import func, desc, case
 
 from app.core.database import get_db
 from app.core.auth import require_role
@@ -12,6 +13,9 @@ from app.models.bill import Bill
 from app.models.sales_data import SalesData
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
+
+_ANALYTICS_CACHE: dict = {}
+_ANALYTICS_TTL_SEC = 30
 
 
 @router.get("/summary")
@@ -28,23 +32,30 @@ def get_analytics_summary(
     - Category breakdown
     - Month-over-month comparison
     """
+    now = time.monotonic()
+    cached = _ANALYTICS_CACHE.get(days)
+    if cached and (now - cached["ts"]) < _ANALYTICS_TTL_SEC:
+        return cached["data"]
+
     end_date = date.today()
     start_date = end_date - timedelta(days=days)
     prev_start_date = start_date - timedelta(days=days)
 
-    # 1. Total Metrics Current Period
-    current_sales = db.query(
-        func.coalesce(func.sum(SalesData.revenue), 0).label("tot_rev"),
-        func.coalesce(func.sum(SalesData.cost), 0).label("tot_cost"),
-        func.coalesce(func.sum(SalesData.quantity_sold), 0).label("tot_units")
+    # 1 & 2. Combined Current + Previous Period Metrics in 1 query
+    sales_agg = db.query(
+        func.coalesce(func.sum(case((SalesData.date >= start_date, SalesData.revenue), else_=0)), 0).label("tot_rev"),
+        func.coalesce(func.sum(case((SalesData.date >= start_date, SalesData.cost), else_=0)), 0).label("tot_cost"),
+        func.coalesce(func.sum(case((SalesData.date >= start_date, SalesData.quantity_sold), else_=0)), 0).label("tot_units"),
+        func.coalesce(func.sum(case((SalesData.date < start_date, SalesData.revenue), else_=0)), 0).label("prev_rev"),
     ).filter(
-        SalesData.date >= start_date,
+        SalesData.date >= prev_start_date,
         SalesData.date <= end_date
     ).first()
 
-    total_revenue = float(current_sales.tot_rev or 0.0)
-    total_cost = float(current_sales.tot_cost or 0.0)
-    total_units = int(current_sales.tot_units or 0)
+    total_revenue = float(sales_agg.tot_rev or 0.0)
+    total_cost = float(sales_agg.tot_cost or 0.0)
+    total_units = int(sales_agg.tot_units or 0)
+    prev_revenue = float(sales_agg.prev_rev or 0.0)
     gross_profit = round(total_revenue - total_cost, 2)
     margin_pct = round((gross_profit / total_revenue * 100), 1) if total_revenue > 0 else 0.0
 
@@ -52,15 +63,6 @@ def get_analytics_summary(
     total_bills = db.query(Bill).filter(
         Bill.created_at >= start_date
     ).count()
-
-    # 2. Previous Period (for MoM comparison)
-    prev_sales = db.query(
-        func.coalesce(func.sum(SalesData.revenue), 0).label("tot_rev")
-    ).filter(
-        SalesData.date >= prev_start_date,
-        SalesData.date < start_date
-    ).first()
-    prev_revenue = float(prev_sales.tot_rev or 0.0)
 
     mom_growth = 0.0
     if prev_revenue > 0:
@@ -158,7 +160,7 @@ def get_analytics_summary(
             "share_percent": pct_of_total
         })
 
-    return {
+    result = {
         "period_days": days,
         "total_revenue": round(total_revenue, 2),
         "total_cost": round(total_cost, 2),
@@ -171,3 +173,5 @@ def get_analytics_summary(
         "top_products": top_products,
         "category_breakdown": category_breakdown
     }
+    _ANALYTICS_CACHE[days] = {"ts": now, "data": result}
+    return result

@@ -49,6 +49,20 @@ def decode_access_token(token: str) -> Optional[dict]:
     except Exception:
         return None
 
+import time as _time
+
+_USER_CACHE: dict = {}
+_USER_CACHE_TTL_SEC = 60
+
+
+def invalidate_user_cache(user_id: Optional[int] = None) -> None:
+    """Clear cached user lookup(s) when users are created or deleted."""
+    if user_id is None:
+        _USER_CACHE.clear()
+    else:
+        _USER_CACHE.pop(int(user_id), None)
+
+
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: Session = Depends(get_db)
@@ -71,11 +85,28 @@ def get_current_user(
     user_id = payload.get("user_id") or payload.get("sub")
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token payload")
-        
-    user = db.query(User).filter(User.id == int(user_id)).first()
+
+    uid = int(user_id)
+    now = _time.monotonic()
+    cached = _USER_CACHE.get(uid)
+    if cached and (now - cached["ts"]) < _USER_CACHE_TTL_SEC:
+        d = cached["data"]
+        return User(id=d["id"], name=d["name"], role=d["role"], store_id=d["store_id"], phone=d["phone"])
+
+    user = db.query(User).filter(User.id == uid).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account not found")
-        
+
+    _USER_CACHE[uid] = {
+        "ts": now,
+        "data": {
+            "id": user.id,
+            "name": user.name,
+            "role": user.role,
+            "store_id": user.store_id,
+            "phone": user.phone,
+        },
+    }
     return user
 
 def require_role(required_roles: List[str]):

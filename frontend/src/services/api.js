@@ -6,6 +6,7 @@ const API_BASE = cleanBase.endsWith('/api') ? cleanBase : `${cleanBase}/api`
 
 const api = axios.create({
   baseURL: API_BASE,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
   },
