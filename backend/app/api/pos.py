@@ -1,8 +1,9 @@
+import time as _time
 from typing import List, Optional, Dict, Any
 from datetime import datetime, date, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, func
 
 from app.core.database import get_db
@@ -17,6 +18,14 @@ from app.models.customer import Customer, CustomerSetting
 from app.api.customers import normalize_phone_number, normalize_email_address, is_valid_phone_number, FIELD_LABELS
 
 router = APIRouter(prefix="/pos", tags=["pos"])
+
+_POS_PRODUCTS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_POS_PRODUCTS_TTL_SEC = 20
+
+
+def invalidate_pos_products_cache() -> None:
+    _POS_PRODUCTS_CACHE["ts"] = 0.0
+    _POS_PRODUCTS_CACHE["data"] = None
 
 
 class BillItemInput(BaseModel):
@@ -68,6 +77,12 @@ def search_products(
     current_user: User = Depends(get_current_user)
 ):
     """Search products for POS quick-add grid."""
+    is_unfiltered = not (q and q.strip()) and not (category and category.strip())
+    if is_unfiltered:
+        now = _time.monotonic()
+        if _POS_PRODUCTS_CACHE["data"] is not None and (now - _POS_PRODUCTS_CACHE["ts"]) < _POS_PRODUCTS_TTL_SEC:
+            return _POS_PRODUCTS_CACHE["data"]
+
     query = db.query(Product)
     if q and q.strip():
         term = f"%{q.strip()}%"
@@ -83,7 +98,7 @@ def search_products(
 
     products = query.order_by(Product.name.asc()).all()
 
-    return [
+    data = [
         {
             "id": p.id,
             "name": p.name,
@@ -98,6 +113,10 @@ def search_products(
         }
         for p in products
     ]
+    if is_unfiltered:
+        _POS_PRODUCTS_CACHE["ts"] = _time.monotonic()
+        _POS_PRODUCTS_CACHE["data"] = data
+    return data
 
 
 @router.post("/bill", response_model=BillOut)
@@ -382,6 +401,7 @@ def create_bill(
 
     db.commit()
     db.refresh(new_bill)
+    invalidate_pos_products_cache()
 
     # Return customer info for printing/UI without sensitive internal data (DOB, internal notes)
     c_name = resolved_customer.full_name if resolved_customer else None
@@ -413,24 +433,37 @@ def get_bills_history(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Retrieve bill history for POS counter and audit."""
-    bills = db.query(Bill).order_by(Bill.created_at.desc()).limit(limit).all()
+    """Retrieve bill history for POS counter and audit using bulk lookups (no N+1 queries)."""
+    bills = (
+        db.query(Bill)
+        .options(joinedload(Bill.items))
+        .order_by(Bill.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+    emp_ids = {b.employee_id for b in bills if b.employee_id}
+    cust_ids = {b.customer_id for b in bills if b.customer_id}
+    prod_ids = {it.product_id for b in bills for it in b.items if it.product_id}
+
+    emp_map = {u.id: u.name for u in db.query(User).filter(User.id.in_(emp_ids)).all()} if emp_ids else {}
+    cust_map = {c.id: c for c in db.query(Customer).filter(Customer.id.in_(cust_ids)).all()} if cust_ids else {}
+    prod_map = {p.id: p.name for p in db.query(Product).filter(Product.id.in_(prod_ids)).all()} if prod_ids else {}
 
     result = []
     for b in bills:
-        emp = db.query(User).filter(User.id == b.employee_id).first() if b.employee_id else None
-        cust = db.query(Customer).filter(Customer.id == b.customer_id).first() if b.customer_id else None
-        item_list = []
-        for it in b.items:
-            prod = db.query(Product).filter(Product.id == it.product_id).first()
-            item_list.append({
+        cust = cust_map.get(b.customer_id)
+        item_list = [
+            {
                 "id": it.id,
                 "product_id": it.product_id,
-                "product_name": prod.name if prod else "Unknown",
+                "product_name": prod_map.get(it.product_id, "Unknown"),
                 "quantity": it.quantity,
                 "unit_price": it.unit_price,
                 "subtotal": it.subtotal
-            })
+            }
+            for it in b.items
+        ]
 
         result.append({
             "id": b.id,
@@ -440,7 +473,7 @@ def get_bills_history(
             "payment_method": b.payment_method,
             "status": b.status,
             "created_at": b.created_at,
-            "employee_name": emp.name if emp else "Counter Staff",
+            "employee_name": emp_map.get(b.employee_id, "Counter Staff"),
             "customer_id": b.customer_id,
             "customer_name": cust.full_name if cust else None,
             "customer_phone": cust.phone if cust else None,

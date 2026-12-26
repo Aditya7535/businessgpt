@@ -57,8 +57,21 @@ const FIELD_CONFIG_METADATA = {
 export default function POS() {
   const { user } = useAuth()
 
-  const [products, setProducts] = useState([])
-  const [loading, setLoading] = useState(true)
+  const [allProducts, setAllProducts] = useState(() => {
+    try {
+      const cached = sessionStorage.getItem('bgpt_pos_products')
+      return cached ? JSON.parse(cached) : []
+    } catch {
+      return []
+    }
+  })
+  const [loading, setLoading] = useState(() => {
+    try {
+      return !sessionStorage.getItem('bgpt_pos_products')
+    } catch {
+      return true
+    }
+  })
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('')
   const [cart, setCart] = useState([])
@@ -165,25 +178,50 @@ export default function POS() {
     return () => clearTimeout(timer)
   }, [customerSearch])
 
-  // Fetch products
-  const fetchProducts = async (q = searchQuery, cat = selectedCategory) => {
+  // Fetch full POS catalog once on mount (and refresh after checkout)
+  const fetchProducts = async (showLoader = false) => {
     try {
-      setLoading(true)
-      const res = await posAPI.searchProducts(q, cat)
-      setProducts(res.data)
+      if (showLoader && allProducts.length === 0) setLoading(true)
+      const res = await posAPI.searchProducts('', '')
+      const list = res.data || []
+      setAllProducts(list)
+      try {
+        sessionStorage.setItem('bgpt_pos_products', JSON.stringify(list))
+      } catch {
+        // Ignore storage quota errors
+      }
     } catch (err) {
-      toast.error('Failed to load products.')
+      if (allProducts.length === 0) {
+        toast.error('Failed to load products.')
+      }
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    fetchProducts(searchQuery, selectedCategory)
-  }, [searchQuery, selectedCategory])
+    fetchProducts(true)
+  }, [])
 
-  // Extract unique categories
-  const categories = ['All', ...new Set(products.map((p) => p.category).filter(Boolean))]
+  // Extract unique categories from full catalog
+  const categories = useMemo(
+    () => ['All', ...new Set(allProducts.map((p) => p.category).filter(Boolean))],
+    [allProducts]
+  )
+
+  // Instant 0ms client-side search & category filtering (no API roundtrip per keystroke)
+  const products = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return allProducts.filter((p) => {
+      if (selectedCategory && p.category !== selectedCategory) return false
+      if (!q) return true
+      return (
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.sku || '').toLowerCase().includes(q) ||
+        (p.category || '').toLowerCase().includes(q)
+      )
+    })
+  }, [allProducts, searchQuery, selectedCategory])
 
   // Cart operations
   const addToCart = (product) => {
