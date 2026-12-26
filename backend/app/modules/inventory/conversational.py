@@ -1,6 +1,7 @@
 import re
 import json
 import logging
+from difflib import SequenceMatcher
 from typing import Dict, Any, List, Optional, Tuple
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
@@ -57,8 +58,67 @@ NUMBER_WORDS = {
 }
 
 
+_DEVANAGARI_VOWELS = {
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo",
+    "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+    "ऑ": "o", "ऍ": "e",
+}
+_DEVANAGARI_MATRAS = {
+    "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u",
+    "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
+    "ॉ": "o", "ॅ": "e", "ं": "n", "ँ": "n", "ः": "h",
+}
+_DEVANAGARI_CONSONANTS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh",
+    "ष": "sh", "स": "s", "ह": "h", "ळ": "l",
+    "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "फ़": "f", "ड़": "r", "ढ़": "rh",
+}
+
+
+def transliterate_devanagari(text: str) -> str:
+    """Convert Devanagari script (e.g. from voice transcription) into phonetic Latin text."""
+    if not text or not re.search(r'[\u0900-\u097F]', text):
+        return text
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        # Handle nukta combinations
+        if i + 1 < n and text[i + 1] == "़" and (ch + "़") in _DEVANAGARI_CONSONANTS:
+            ch = ch + "़"
+            i += 1
+        if ch in _DEVANAGARI_CONSONANTS:
+            out.append(_DEVANAGARI_CONSONANTS[ch])
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt == "्":  # virama suppresses inherent 'a'
+                i += 1
+            elif nxt in _DEVANAGARI_MATRAS:
+                pass  # matra will append vowel
+            elif nxt and not nxt.isspace() and nxt in _DEVANAGARI_CONSONANTS:
+                out.append("a")
+        elif ch in _DEVANAGARI_VOWELS:
+            out.append(_DEVANAGARI_VOWELS[ch])
+        elif ch in _DEVANAGARI_MATRAS:
+            out.append(_DEVANAGARI_MATRAS[ch])
+        elif "०" <= ch <= "९":
+            out.append(str(ord(ch) - ord("०")))
+        elif ch in ("्", "़"):
+            pass
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def normalize_text(text: str) -> str:
-    return re.sub(r'\s+', ' ', (text or '').lower().strip())
+    t = transliterate_devanagari(text or '')
+    return re.sub(r'\s+', ' ', t.lower().strip())
 
 
 def is_confirmation_intent(text: str) -> Optional[bool]:
@@ -147,7 +207,35 @@ def match_product(db: Session, store_id: int, query_term: str) -> Tuple[str, Lis
         top_candidates = [p for score, p in scored if score == top_score]
         if len(top_candidates) == 1:
             return ("exact", top_candidates)
+        # Break ties using fuzzy similarity on all query tokens (e.g. 'amul batar' -> 'Amul Butter 500g')
+        if len(query_tokens) > top_score:
+            tie_scored = []
+            for p in top_candidates:
+                p_tokens = [t for t in p.name.lower().split() if not re.match(r'^\d+[a-z]*$', t)]
+                if p_tokens:
+                    avg = sum(max(SequenceMatcher(None, qt, pt).ratio() for pt in p_tokens) for qt in query_tokens) / len(query_tokens)
+                    tie_scored.append((avg, p))
+            tie_scored.sort(key=lambda x: x[0], reverse=True)
+            if len(tie_scored) >= 2 and (tie_scored[0][0] - tie_scored[1][0] >= 0.05):
+                return ("exact", [tie_scored[0][1]])
         return ("ambiguous", top_candidates)
+
+    # 6. Fuzzy phonetic match (handles transliterated voice input like 'amul batar' -> 'Amul Butter 500g')
+    fuzzy_scored = []
+    for p in all_products:
+        p_tokens = [t for t in p.name.lower().split() if not re.match(r'^\d+[a-z]*$', t)]
+        if not p_tokens or not query_tokens:
+            continue
+        token_scores = [max(SequenceMatcher(None, qt, pt).ratio() for pt in p_tokens) for qt in query_tokens]
+        avg_score = sum(token_scores) / len(token_scores)
+        if avg_score >= 0.68:
+            fuzzy_scored.append((avg_score, p))
+    fuzzy_scored.sort(key=lambda x: x[0], reverse=True)
+    if fuzzy_scored:
+        if len(fuzzy_scored) == 1 or (fuzzy_scored[0][0] - fuzzy_scored[1][0] >= 0.12):
+            return ("exact", [fuzzy_scored[0][1]])
+        top_f = [p for s, p in fuzzy_scored if fuzzy_scored[0][0] - s < 0.12]
+        return ("ambiguous", top_f)
 
     return ("not_found", [])
 
