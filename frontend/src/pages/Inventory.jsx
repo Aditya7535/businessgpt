@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect, useMemo, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { inventoryAPI } from '../services/api'
 import { useAuth } from '../context/AuthContext'
@@ -74,6 +74,9 @@ export default function Inventory() {
   const [pendingAdjustment, setPendingAdjustment] = useState(null)
   const [confirmingAdjustment, setConfirmingAdjustment] = useState(false)
   const [isRecording, setIsRecording] = useState(false)
+  const [isTranscribing, setIsTranscribing] = useState(false)
+  const mediaRecorderRef = useRef(null)
+  const audioChunksRef = useRef([])
 
   // Modals
   const [showAddStockModal, setShowAddStockModal] = useState(false)
@@ -379,50 +382,80 @@ export default function Inventory() {
     }
   }
 
-  // Voice recording toggle via Web Speech API or voiceAPI
-  const toggleRecording = () => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!SpeechRecognition) {
-      toast.error('Aapka browser Web Speech API support nahi karta. Text likhein.')
+  // Voice recording toggle via MediaRecorder + Groq Whisper (voiceAPI)
+  const toggleRecording = async () => {
+    if (isRecording && mediaRecorderRef.current) {
+      try {
+        mediaRecorderRef.current.stop()
+      } catch {
+        setIsRecording(false)
+      }
       return
     }
 
-    if (isRecording) {
-      setIsRecording(false)
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast.error('Microphone recording is not supported on this browser.')
       return
     }
 
     try {
-      const recognition = new SpeechRecognition()
-      recognition.continuous = false
-      recognition.interimResults = false
-      recognition.lang = 'hi-IN'
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+        ? 'audio/mp4'
+        : ''
 
-      recognition.onstart = () => {
-        setIsRecording(true)
-        toast('Bolna shuru karein...', { icon: '🎙️' })
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+      audioChunksRef.current = []
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          audioChunksRef.current.push(e.data)
+        }
       }
 
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript
-        setNaturalQuery(transcript)
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop())
         setIsRecording(false)
-        toast.success(`Heard: "${transcript}"`)
+
+        const audioBlob = new Blob(audioChunksRef.current, {
+          type: mimeType || 'audio/webm',
+        })
+
+        if (audioBlob.size < 500) {
+          toast.error('Audio too short. Please speak clearly into the mic.')
+          return
+        }
+
+        try {
+          setIsTranscribing(true)
+          toast.loading('Transcribing voice...', { id: 'inv-voice' })
+          const res = await voiceAPI.transcribeAudio(audioBlob)
+          const transcript = res.data?.text?.trim()
+          if (!transcript) {
+            toast.error('Koi speech detect nahi hui. Dobara try karein.', { id: 'inv-voice' })
+            return
+          }
+          setNaturalQuery((prev) => (prev ? `${prev} ${transcript}` : transcript))
+          toast.success(`Heard: "${transcript}"`, { id: 'inv-voice' })
+        } catch (err) {
+          const detail = err.response?.data?.detail || 'Voice transcription failed. Please type instead.'
+          toast.error(detail, { id: 'inv-voice' })
+        } finally {
+          setIsTranscribing(false)
+        }
       }
 
-      recognition.onerror = (event) => {
-        setIsRecording(false)
-        toast.error(`Mic error: ${event.error}`)
-      }
-
-      recognition.onend = () => {
-        setIsRecording(false)
-      }
-
-      recognition.start()
+      recorder.start(250)
+      mediaRecorderRef.current = recorder
+      setIsRecording(true)
+      toast('Bolna shuru karein... (Click Voice again to stop)', { icon: '🎙️' })
     } catch (err) {
       setIsRecording(false)
-      toast.error('Mic access nahi mila.')
+      toast.error('Mic access denied or unavailable.')
     }
   }
 
@@ -608,25 +641,16 @@ export default function Inventory() {
           <div className="flex items-center gap-2">
 
             <button
-
               type="button"
-
               onClick={toggleRecording}
-
+              disabled={isTranscribing}
               className={`btn-secondary text-xs cursor-pointer font-bold font-mono uppercase px-3 py-2 flex items-center gap-1.5 ${
-
                 isRecording ? 'bg-red-500 text-white animate-pulse border-red-700' : ''
-
               }`}
-
-              title="Speak stock update"
-
+              title={isRecording ? 'Stop recording' : 'Speak stock update'}
             >
-
               {isRecording ? <MicOff size={13} /> : <Mic size={13} />}
-
-              <span>{isRecording ? 'Listening...' : 'Voice'}</span>
-
+              <span>{isRecording ? 'Stop' : isTranscribing ? 'Transcribing...' : 'Voice'}</span>
             </button>
 
 
