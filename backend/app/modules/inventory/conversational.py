@@ -934,13 +934,15 @@ def handle_conversational_inventory(
     )
     db.add(pending_record)
     db.commit()
+    db.refresh(pending_record)
 
     return {
         "response": summary,
         "status": "PENDING_CONFIRMATION",
         "is_inventory_adjustment": True,
         "proposals": proposals,
-        "idempotency_key": idempotency_key
+        "idempotency_key": idempotency_key,
+        "pending_id": pending_record.id
     }
 
 

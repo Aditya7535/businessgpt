@@ -355,10 +355,10 @@ export default function Inventory() {
 
   // Confirm natural adjustment
   const handleConfirmAdjustment = async () => {
-    if (!pendingAdjustment?.pending_id) return
+    if (!pendingAdjustment) return
     try {
       setConfirmingAdjustment(true)
-      const res = await inventoryAPI.confirmAdjust(pendingAdjustment.pending_id)
+      const res = await inventoryAPI.confirmAdjust(pendingAdjustment.pending_id || null)
       toast.success(res.data?.response || 'Stock successfully update ho gaya!')
       setPendingAdjustment(null)
       setNaturalQuery('')
@@ -372,9 +372,9 @@ export default function Inventory() {
 
   // Cancel natural adjustment
   const handleCancelAdjustment = async () => {
-    if (!pendingAdjustment?.pending_id) return
+    if (!pendingAdjustment) return
     try {
-      await inventoryAPI.cancelAdjust(pendingAdjustment.pending_id)
+      await inventoryAPI.cancelAdjust(pendingAdjustment.pending_id || null)
       toast('Stock update cancel kar diya gaya.', { icon: '🛑' })
       setPendingAdjustment(null)
     } catch (err) {
